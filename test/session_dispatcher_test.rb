@@ -9,7 +9,7 @@ class FakeClaude
 
   Message = Struct.new(:session_id, :text)
 
-  attr_reader :spawns, :continuations, :stops, :messages
+  attr_reader :spawns, :continuations, :stops, :messages, :forgotten
   attr_accessor :states, :spawn_succeeds, :resolvable, :listing_fails, :continues_as, :resume_succeeds, :on_resume,
     :reply_goes_through
 
@@ -18,6 +18,7 @@ class FakeClaude
     @continuations = []
     @stops = []
     @messages = []
+    @forgotten = []
     @states = {}
     @reply_goes_through = false
     @spawn_succeeds = true
@@ -102,6 +103,11 @@ class FakeClaude
   def message(session_id:, text:)
     @messages << Message.new(session_id, text)
     @reply_goes_through
+  end
+
+  # Every session has its transcript unless a test says Claude Code deleted it.
+  def transcript?(session_id)
+    !@forgotten.include?(session_id)
   end
 
   # The session opened for the only card these tests use.
@@ -209,6 +215,49 @@ class SessionDispatcherTest < Minitest::Test
 
     assert_empty @claude.stops
     refute @claude.continuations.first.stopped
+  end
+
+  # Claude Code deletes transcripts after 30 days. A card whose session it
+  # cleaned up gets a new session instead of a resume that dies quietly.
+  def test_a_card_whose_session_was_cleaned_up_opens_a_new_one
+    subject = dispatcher
+    subject.dispatch event
+    old_session = @claude.only_session_id
+    @claude.states.delete old_session
+    @claude.forgotten << old_session
+
+    subject.dispatch event("id" => 99002)
+
+    assert_equal 2, @claude.spawns.length
+    assert_empty @claude.continuations
+    assert_equal @claude.spawns.last.session_id, @registry.find("clawdito_222_Kanban-Card_789").session_id
+    assert_includes @log.string, "opening a new session"
+  end
+
+  # An outage can leave a session listed as blocked long after Claude Code
+  # deleted its transcript. Being listed does not make it resumable.
+  def test_a_listed_session_without_a_transcript_is_replaced
+    subject = dispatcher
+    subject.dispatch event
+    @claude.states[@claude.only_session_id] = "blocked"
+    @claude.forgotten << @claude.only_session_id
+
+    subject.dispatch event("id" => 99002)
+
+    assert_equal 2, @claude.spawns.length
+    assert_empty @claude.continuations
+  end
+
+  # A session that is mid-work may not have written its transcript yet, so it
+  # is never taken for a cleaned-up one.
+  def test_a_working_session_without_a_transcript_is_kept
+    subject = dispatcher
+    subject.dispatch event
+    @claude.forgotten << @claude.only_session_id
+
+    subject.dispatch event("id" => 99002)
+
+    assert_equal 1, @claude.spawns.length
   end
 
   # Stopping a session mid-work would throw that work away, so the comment

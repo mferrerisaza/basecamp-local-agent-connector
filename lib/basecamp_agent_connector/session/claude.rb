@@ -277,6 +277,14 @@ class BasecampAgentConnector::Session::Claude
     nil
   end
 
+  # Whether Claude Code still has this session's transcript on disk. It
+  # deletes transcripts older than `cleanupPeriodDays` (30 by default), and a
+  # session without one cannot be resumed: the resume is accepted, then dies
+  # with "source session not found".
+  def transcript?(session_id)
+    !transcript_of(session_id).nil?
+  end
+
   private
     def default_daemon_dir
       File.join(ENV.fetch("CLAUDE_CONFIG_DIR", File.join(Dir.home, ".claude")), "daemon")

@@ -184,6 +184,7 @@ class BasecampAgentConnector::Session::Dispatcher
       held = -> { follow_up.call(!owed || acknowledge(event)) }
 
       @registry.with(key) do |entry|
+        entry = nil if entry && forgotten?(entry)
         next open(key, event, requester: requester, owed: owed) if entry.nil?
 
         prompt = follow_up.call(!owed)
@@ -242,6 +243,23 @@ class BasecampAgentConnector::Session::Dispatcher
       BasecampAgentConnector::Session::Registry::Entry.new(
         key: key.to_s, session_id: spawned.session_id, short_id: spawned.short_id,
         name: key.display_name, repo: repo, created_at: Time.now.utc.iso8601, queue: [])
+    end
+
+    # A card whose session Claude Code has cleaned up (its transcript is
+    # deleted after `cleanupPeriodDays`, 30 by default) cannot be continued:
+    # the resume is accepted, then dies with "source session not found", and
+    # the card goes silent. So it gets a new session, briefed from the card
+    # like any first event. The CLI may still list such a session -- one left
+    # "blocked" by an outage keeps its listing long after its transcript is
+    # gone -- so the listing does not count, only whether it is working: a
+    # session that is mid-work may not have written its transcript yet.
+    def forgotten?(entry)
+      return false unless entry.resumable?
+      return false unless @claude.busy?(entry.session_id) == false
+      return false if @claude.transcript?(entry.session_id)
+
+      log "session #{entry.short_id} for #{entry.name} is gone (Claude Code deleted its transcript); opening a new session"
+      true
     end
 
     # The session is mid-work, or may be. Stopping it to say this would discard
